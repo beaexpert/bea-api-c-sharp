@@ -61,7 +61,7 @@ namespace bex_api_cs
                 request = new RestRequest(Method.POST);
                 request.AddHeader("content-type", "application/x-www-form-urlencoded");
                 request.AddHeader("bex-ident", Bex_config.bex_ident);
-                request.AddParameter("j",Convert.ToBase64String(Encoding.ASCII.GetBytes(_req)));
+                request.AddParameter("j",Convert.ToBase64String(Encoding.UTF8.GetBytes(_req)));
                 IRestResponse response = client.Execute(request);
 
 
