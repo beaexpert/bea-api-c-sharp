@@ -2,7 +2,7 @@
  *  beA.expert BEA-API / EXPERIMENTAL
  *  ---------------------------------
  *  Demo script not intented for production
- *  Version 1.0 / 05.03.2022
+ *  Version 3.0 / 05.08.2024
  *  (c) be next GmbH (Licence: GPL-2.0 & BSD-3-Clause)
  *  https://opensource.org/licenses/GPL-2.0
  *  https://opensource.org/licenses/BSD-3-Clause
@@ -33,11 +33,26 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Xml;
+using System.Runtime.InteropServices;
+
 
 using Org.BouncyCastle.Crypto.Engines;
 using Org.BouncyCastle.Crypto.Modes;
 using Org.BouncyCastle.Crypto.Parameters;
 
+using Org.BouncyCastle.Cms;
+using Org.BouncyCastle.Pkcs;
+using Org.BouncyCastle.Security;
+using Org.BouncyCastle.X509;
+
+// Create an alias for BouncyCastle's X509Certificate
+using BcX509Certificate = Org.BouncyCastle.X509.X509Certificate;
+using Org.BouncyCastle.Crypto;
+using Org.BouncyCastle.Crypto.Operators;
+using Org.BouncyCastle.Utilities.Collections;
+using Org.BouncyCastle.X509.Store;
+using System.Diagnostics;
+using Org.BouncyCastle.OpenSsl;
 
 namespace bex_api_cs
 {
@@ -46,7 +61,7 @@ namespace bex_api_cs
         public static string send_request(string _req, string _func)
         {
             RestRequest request;
-            RestClient client;
+            RestClient? client;
             string result = "";
 
             try
@@ -109,6 +124,249 @@ namespace bex_api_cs
 
             return result;
         }
+
+        /*
+            // Example usage
+            var p12Struct = new Dictionary<string, string>
+            {
+                { "sw_token", "path/to/your_certificate.p12" },  // Path to the P12 file
+                { "sw_pin", "p12password" },  // Password for the P12 file
+                { "token_b64", "" } // Or provide base64 string
+            };
+
+            string toSignChallenge = "Your challenge text here";
+            string signature = CmsSigner.SignCmsBouncyCastle(p12Struct, toSignChallenge);
+            Console.WriteLine("Signature: " + signature);
+        */
+        /*public static string SignCmsBouncyCastle(Dictionary<string, string> p12Struct, string toSignChallenge)
+        {
+            // Extract p12_struct elements
+            string swToken = p12Struct.ContainsKey("sw_token") ? p12Struct["sw_token"] : "";
+            string swPin = p12Struct.ContainsKey("sw_pin") ? p12Struct["sw_pin"] : "";
+            string tokenB64 = p12Struct.ContainsKey("token_b64") ? p12Struct["token_b64"] : "";
+
+            Console.WriteLine("swToken: " + swToken);
+            Console.WriteLine("swPin: " + swPin);
+            Console.WriteLine("tokenB64: " + tokenB64);
+            Console.WriteLine("toSignChallenge: " + toSignChallenge);
+
+            // Load P12/PFX from base64 or file
+            byte[] p12Data = !string.IsNullOrEmpty(tokenB64)
+                ? Convert.FromBase64String(tokenB64)
+                : File.ReadAllBytes(swToken);
+
+            // Load the P12 file
+            Pkcs12Store pkcs12Store = new Pkcs12Store(new MemoryStream(p12Data), swPin.ToCharArray());
+
+            // Find the private key and certificate
+            string alias = null;
+            foreach (string a in pkcs12Store.Aliases)
+            {
+                if (pkcs12Store.IsKeyEntry(a))
+                {
+                    alias = a;
+                    break;
+                }
+            }
+
+            if (alias == null)
+            {
+                throw new Exception("No private key found in the PKCS#12 file.");
+            }
+
+            AsymmetricKeyEntry keyEntry = pkcs12Store.GetKey(alias);
+            X509CertificateEntry[] certificateChain = pkcs12Store.GetCertificateChain(alias);
+
+            // Prepare CMS signed data generator
+            CmsSignedDataGenerator cmsSignedDataGenerator = new CmsSignedDataGenerator();
+            BcX509Certificate cert = certificateChain[0].Certificate;
+
+            // Create a signature factory using the private key
+            ISignatureFactory signatureFactory = new Asn1SignatureFactory("SHA256withRSA", keyEntry.Key);
+
+            cmsSignedDataGenerator.AddSignerInfoGenerator(
+                new SignerInfoGeneratorBuilder()
+                    .Build(signatureFactory, cert)
+            );
+
+            // Add certificate chain
+            List<BcX509Certificate> certList = new List<BcX509Certificate>();
+            foreach (X509CertificateEntry certEntry in certificateChain)
+            {
+                certList.Add(certEntry.Certificate);
+            }
+            
+            // Use X509CollectionStore to add certificates to the CMS generator
+            var certStore = X509StoreFactory.Create(
+                "CERTIFICATE/COLLECTION", 
+                new X509CollectionStoreParameters(certList)
+            );
+            cmsSignedDataGenerator.AddCertificates(certStore);
+
+            // Create CMS processable object
+            CmsProcessableByteArray cmsProcessable = new CmsProcessableByteArray(System.Text.Encoding.UTF8.GetBytes(toSignChallenge));
+
+            // Generate CMS signed data
+            CmsSignedData signedData = cmsSignedDataGenerator.Generate(cmsProcessable, true);
+
+            // Encode to base64
+            byte[] encodedSignedData = signedData.GetEncoded();
+            string signatureClean = Convert.ToBase64String(encodedSignedData);
+
+            return signatureClean;
+        }*/
+
+
+
+        public static void ConvertP12ToPem(string p12Path, string pemOutPath, string p12Password)
+        {
+            // Read the .p12 file
+            byte[] p12Data = File.ReadAllBytes(p12Path);
+
+            // Load the .p12 data
+            Pkcs12Store pkcs12Store = new Pkcs12Store(new MemoryStream(p12Data), p12Password.ToCharArray());
+
+            // Initialize the PEM writer
+            using (StreamWriter streamWriter = new StreamWriter(pemOutPath))
+            {
+                PemWriter pemWriter = new PemWriter(streamWriter);
+
+                // Iterate through the aliases to find the private key and certificate
+                foreach (string alias in pkcs12Store.Aliases)
+                {
+                    if (pkcs12Store.IsKeyEntry(alias))
+                    {
+                        // Get the key entry
+                        AsymmetricKeyEntry keyEntry = pkcs12Store.GetKey(alias);
+
+                        // Write the private key to the PEM file
+                        pemWriter.WriteObject(keyEntry.Key);
+
+                        // Get the certificate chain
+                        foreach (X509CertificateEntry certEntry in pkcs12Store.GetCertificateChain(alias))
+                        {
+                            // Write each certificate to the PEM file
+                            pemWriter.WriteObject(certEntry.Certificate);
+                        }
+
+                        break; // Assuming only one key pair is present
+                    }
+                }
+            }
+
+            Console.WriteLine($"Conversion complete. The PEM file is saved as {pemOutPath}");
+        }
+
+    
+        public static string SignCmsCommandLineEdition(Dictionary<string, string> p12Struct, string toSignChallenge, string pathToOpenssl = "")
+        {
+            // Extract p12_struct elements
+            string swToken = p12Struct.ContainsKey("sw_token") ? p12Struct["sw_token"] : "";
+            string swPin = p12Struct.ContainsKey("sw_pin") ? p12Struct["sw_pin"] : "";
+            string tokenB64 = p12Struct.ContainsKey("token_b64") ? p12Struct["token_b64"] : "";
+
+            // Define temp dir
+            string tempDir = Path.Combine(Path.GetTempPath(), "bex_cs_cms_signer_temp");
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            Directory.CreateDirectory(tempDir);
+
+            // Save p12 token to temp
+            string userP12File = swToken;
+            if (!string.IsNullOrEmpty(tokenB64))
+            {
+                userP12File = Path.Combine(tempDir, "x.p12");
+                byte[] tokenRaw = Convert.FromBase64String(tokenB64);
+                File.WriteAllBytes(userP12File, tokenRaw);
+            }
+
+            string tmpPemFile = Path.Combine(tempDir, "x.pem");
+            ConvertP12ToPem(userP12File, tmpPemFile, swPin);
+
+            // Define signature input file
+            string challengeTxtFile = Path.Combine(tempDir, "challenge.txt");
+            File.WriteAllText(challengeTxtFile, toSignChallenge);
+
+            // Define signature out file
+            string signatureP7mFile = Path.Combine(tempDir, "response.p7m");
+
+            // Define openssl executable
+            string opensslExe = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "openssl.exe" : "openssl";
+            if (!string.IsNullOrEmpty(pathToOpenssl)) opensslExe = Path.Combine(pathToOpenssl, opensslExe);
+
+            // Build the command
+            string cmd = $"{opensslExe} cms -sign -in {challengeTxtFile} -out {signatureP7mFile} -signer {tmpPemFile} -keyopt rsa_padding_mode:pss -keyopt rsa_pss_saltlen:32 -outform pem -md SHA256 -passin pass:{swPin}";
+
+            // Execute the command
+            ExecuteCommand(cmd);
+
+            // Read response signed
+            string signatureClean;
+            using (StreamReader reader = new StreamReader(signatureP7mFile))
+            {
+                string signatureUgly = reader.ReadToEnd();
+                signatureClean = signatureUgly.Replace("-----BEGIN CMS-----", "")
+                                            .Replace("-----END CMS-----", "")
+                                            .Replace("\r", "")
+                                            .Replace("\n", "");
+            }
+
+            // Cleanup temp dir
+            Directory.Delete(tempDir, true);
+
+            // Return signed value
+            return signatureClean;
+        }
+
+        static void ExecuteCommand(string command)
+        {
+            // Determine the OS platform
+            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            {
+                // Windows command execution
+                RunProcess("cmd.exe", $"/c {command}");
+            }
+            else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux) || RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+            {
+                // macOS and Linux command execution
+                RunProcess("/bin/bash", $"-c \"{command}\"");
+            }
+            else
+            {
+                throw new PlatformNotSupportedException("Unsupported OS platform");
+            }
+        }
+
+        static void RunProcess(string shell, string arguments)
+        {
+            ProcessStartInfo processStartInfo = new ProcessStartInfo
+            {
+                FileName = shell,
+                Arguments = arguments,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+
+            using (Process process = new Process { StartInfo = processStartInfo })
+            {
+                process.Start();
+
+                string output = process.StandardOutput.ReadToEnd();
+                string error = process.StandardError.ReadToEnd();
+
+                process.WaitForExit();
+
+                if (process.ExitCode != 0)
+                {
+                    throw new Exception($"Command failed with exit code {process.ExitCode}: {error}");
+                }
+
+                Console.WriteLine(output);
+            }
+        }
+
+        
 
         public static string X509_sign_string(X509Certificate2 cert, string digestToSign)
         {
@@ -241,20 +499,35 @@ namespace bex_api_cs
             string json_step1 = JsonConvert.SerializeObject(req_step1);
 
             // send request step1
-            string res_step1_str = send_request(json_step1, "bea_login_step1");
+            string res_step1_str = send_request(json_step1, "bex_login_step1");
 
             // read response
             LoginStep1Response res_step1 = JsonConvert.DeserializeObject<LoginStep1Response>(res_step1_str);
 
 
 
+            var p12Struct = new Dictionary<string, string>
+            {
+                { "sw_token", p12_filepath },  // Path to the P12 file
+                { "sw_pin", p12_pass },  // Password for the P12 file
+                { "token_b64", "" } // Or provide base64 string
+            };
+
 
             // prepare step2
             LoginStep2Request req_step2 = new LoginStep2Request();
 
             // sign challenges
-            req_step2.challengeSigned = X509_sign_string(cert, res_step1.challengeVal);
-            req_step2.validationSigned = X509_sign_string(cert, res_step1.challengeValidation);
+            //req_step2.challengeSigned = X509_sign_string(cert, res_step1.challengeVal);
+            //req_step2.validationSigned = X509_sign_string(cert, res_step1.challengeValidation);
+            //req_step2.challengeSigned = SignCmsBouncyCastle(p12Struct, res_step1.challengeVal);
+            //req_step2.validationSigned = SignCmsBouncyCastle(p12Struct, res_step1.challengeValidation);
+            req_step2.challengeSigned = SignCmsCommandLineEdition(p12Struct, res_step1.challengeVal);
+            req_step2.validationSigned = SignCmsCommandLineEdition(p12Struct, res_step1.challengeValidation);
+            
+            Console.WriteLine("req_step2.challengeSigned: " + req_step2.challengeSigned);
+            Console.WriteLine("req_step2.validationSigned: " + req_step2.validationSigned);
+            
 
             // get public key and convert it to base64
             string certString = Convert.ToBase64String(cert.RawData);
@@ -268,7 +541,7 @@ namespace bex_api_cs
             string json_step2 = JsonConvert.SerializeObject(req_step2);
 
             // send request step2
-            string res_step2_str = send_request(json_step2, "bea_login_step2");
+            string res_step2_str = send_request(json_step2, "bex_login_step2");
 
             // read response
             LoginStep2Response res_step2 = JsonConvert.DeserializeObject<LoginStep2Response>(res_step2_str);
@@ -287,7 +560,7 @@ namespace bex_api_cs
             string json_step3 = JsonConvert.SerializeObject(req_step3);
 
             // send request step3
-            string res_step3_str = send_request(json_step3, "bea_login_step3");
+            string res_step3_str = send_request(json_step3, "bex_login_step3");
 
             // read response
             LoginStep3Response res_step3 = JsonConvert.DeserializeObject<LoginStep3Response>(res_step3_str);
