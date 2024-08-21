@@ -2,7 +2,7 @@
  *  beA.expert BEA-API / EXPERIMENTAL
  *  ---------------------------------
  *  Demo script not intented for production
- *  Version 3.0 / 05.08.2024
+ *  Version 3.1 / 21.08.2024
  *  (c) be next GmbH (Licence: GPL-2.0 & BSD-3-Clause)
  *  https://opensource.org/licenses/GPL-2.0
  *  https://opensource.org/licenses/BSD-3-Clause
@@ -124,98 +124,6 @@ namespace bex_api_cs
 
             return result;
         }
-
-        /*
-            // Example usage
-            var p12Struct = new Dictionary<string, string>
-            {
-                { "sw_token", "path/to/your_certificate.p12" },  // Path to the P12 file
-                { "sw_pin", "p12password" },  // Password for the P12 file
-                { "token_b64", "" } // Or provide base64 string
-            };
-
-            string toSignChallenge = "Your challenge text here";
-            string signature = CmsSigner.SignCmsBouncyCastle(p12Struct, toSignChallenge);
-            Console.WriteLine("Signature: " + signature);
-        */
-        /*public static string SignCmsBouncyCastle(Dictionary<string, string> p12Struct, string toSignChallenge)
-        {
-            // Extract p12_struct elements
-            string swToken = p12Struct.ContainsKey("sw_token") ? p12Struct["sw_token"] : "";
-            string swPin = p12Struct.ContainsKey("sw_pin") ? p12Struct["sw_pin"] : "";
-            string tokenB64 = p12Struct.ContainsKey("token_b64") ? p12Struct["token_b64"] : "";
-
-            Console.WriteLine("swToken: " + swToken);
-            Console.WriteLine("swPin: " + swPin);
-            Console.WriteLine("tokenB64: " + tokenB64);
-            Console.WriteLine("toSignChallenge: " + toSignChallenge);
-
-            // Load P12/PFX from base64 or file
-            byte[] p12Data = !string.IsNullOrEmpty(tokenB64)
-                ? Convert.FromBase64String(tokenB64)
-                : File.ReadAllBytes(swToken);
-
-            // Load the P12 file
-            Pkcs12Store pkcs12Store = new Pkcs12Store(new MemoryStream(p12Data), swPin.ToCharArray());
-
-            // Find the private key and certificate
-            string alias = null;
-            foreach (string a in pkcs12Store.Aliases)
-            {
-                if (pkcs12Store.IsKeyEntry(a))
-                {
-                    alias = a;
-                    break;
-                }
-            }
-
-            if (alias == null)
-            {
-                throw new Exception("No private key found in the PKCS#12 file.");
-            }
-
-            AsymmetricKeyEntry keyEntry = pkcs12Store.GetKey(alias);
-            X509CertificateEntry[] certificateChain = pkcs12Store.GetCertificateChain(alias);
-
-            // Prepare CMS signed data generator
-            CmsSignedDataGenerator cmsSignedDataGenerator = new CmsSignedDataGenerator();
-            BcX509Certificate cert = certificateChain[0].Certificate;
-
-            // Create a signature factory using the private key
-            ISignatureFactory signatureFactory = new Asn1SignatureFactory("SHA256withRSA", keyEntry.Key);
-
-            cmsSignedDataGenerator.AddSignerInfoGenerator(
-                new SignerInfoGeneratorBuilder()
-                    .Build(signatureFactory, cert)
-            );
-
-            // Add certificate chain
-            List<BcX509Certificate> certList = new List<BcX509Certificate>();
-            foreach (X509CertificateEntry certEntry in certificateChain)
-            {
-                certList.Add(certEntry.Certificate);
-            }
-            
-            // Use X509CollectionStore to add certificates to the CMS generator
-            var certStore = X509StoreFactory.Create(
-                "CERTIFICATE/COLLECTION", 
-                new X509CollectionStoreParameters(certList)
-            );
-            cmsSignedDataGenerator.AddCertificates(certStore);
-
-            // Create CMS processable object
-            CmsProcessableByteArray cmsProcessable = new CmsProcessableByteArray(System.Text.Encoding.UTF8.GetBytes(toSignChallenge));
-
-            // Generate CMS signed data
-            CmsSignedData signedData = cmsSignedDataGenerator.Generate(cmsProcessable, true);
-
-            // Encode to base64
-            byte[] encodedSignedData = signedData.GetEncoded();
-            string signatureClean = Convert.ToBase64String(encodedSignedData);
-
-            return signatureClean;
-        }*/
-
 
 
         public static void ConvertP12ToPem(string p12Path, string pemOutPath, string p12Password)
@@ -485,6 +393,81 @@ namespace bex_api_cs
 
 
         public static BexSession bea_login(string p12_filepath, string p12_pass) 
+        {
+            // load p12 certificate
+            Byte[] rawData = read_file(p12_filepath);
+            X509Certificate2 cert = new X509Certificate2(rawData, p12_pass, X509KeyStorageFlags.Exportable | X509KeyStorageFlags.PersistKeySet);
+
+            // get certificate thumbprint
+            Console.WriteLine("Thumbprint: " + cert.Thumbprint.ToLower());
+            LoginStep1Request req_step1 = new LoginStep1Request();
+            req_step1.thumbprint = cert.Thumbprint.ToLower();
+
+            // create json request
+            string json_step1 = JsonConvert.SerializeObject(req_step1);
+
+            // send request step1
+            string res_step1_str = send_request(json_step1, "bea_login_step1");
+
+            // read response
+            LoginStep1Response res_step1 = JsonConvert.DeserializeObject<LoginStep1Response>(res_step1_str);
+
+
+
+
+            // prepare step2
+            LoginStep2Request req_step2 = new LoginStep2Request();
+
+            // sign challenges
+            req_step2.challengeSigned = X509_sign_string(cert, res_step1.challengeVal);
+            req_step2.validationSigned = X509_sign_string(cert, res_step1.challengeValidation);
+
+            // get public key and convert it to base64
+            string certString = Convert.ToBase64String(cert.RawData);
+            certString = String.Format("-----BEGIN CERTIFICATE-----\r{0}\r\n-----END CERTIFICATE-----", certString);
+            req_step2.userCert = Convert.ToBase64String(Encoding.ASCII.GetBytes(certString));
+
+            // set tokenPAOS
+            req_step2.tokenPAOS = res_step1.tokenPAOS;
+
+            // create json request
+            string json_step2 = JsonConvert.SerializeObject(req_step2);
+
+            // send request step2
+            string res_step2_str = send_request(json_step2, "bea_login_step2");
+
+            // read response
+            LoginStep2Response res_step2 = JsonConvert.DeserializeObject<LoginStep2Response>(res_step2_str);
+
+
+
+            // prepare step3
+            LoginStep3Request req_step3 = new LoginStep3Request();
+            req_step3.validationKey = X509_decrypt_string(cert, res_step2.validationKey);
+            string sessionKey = X509_decrypt_string(cert, res_step2.sessionKey);
+
+            // set tokenValidation
+            req_step3.tokenValidation = res_step2.tokenValidation;
+
+            // create json request
+            string json_step3 = JsonConvert.SerializeObject(req_step3);
+
+            // send request step3
+            string res_step3_str = send_request(json_step3, "bea_login_step3");
+
+            // read response
+            LoginStep3Response res_step3 = JsonConvert.DeserializeObject<LoginStep3Response>(res_step3_str);
+
+
+            // create response session
+            BexSession bexSession = new BexSession();
+            bexSession.safeId = res_step2.safeId;
+            bexSession.sessionKey = sessionKey;
+            bexSession.token = res_step3.token;
+            return bexSession;
+        }
+
+        public static BexSession bex_login(string p12_filepath, string p12_pass) 
         {
             // load p12 certificate
             Byte[] rawData = read_file(p12_filepath);
