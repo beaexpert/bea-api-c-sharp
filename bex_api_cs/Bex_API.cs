@@ -322,7 +322,13 @@ namespace bex_api_cs
         public static string decrypt_gcm_string(byte[] ciphertext, byte[] nonce, byte[] tag, byte[] key)
         {
             byte[] plaintextBytes = decrypt_gcm_bytes(ciphertext, nonce, tag, key);
-            return Encoding.GetEncoding(28591).GetString(plaintextBytes);
+            
+            if(Bex_config.use_utf8_encodings){
+                return Encoding.UTF8.GetString(plaintextBytes);
+            }else{
+                return Encoding.GetEncoding(28591).GetString(plaintextBytes);
+            }
+            
         }
 
         public static byte[] create_nonce(int nonceLength)
@@ -362,7 +368,14 @@ namespace bex_api_cs
 
         public static (byte[] ciphertext, byte[] nonce, byte[] tag) encrypt_gcm_string(string plaintext, byte[] key)
         {
-            byte[] plaintextBytes = Encoding.GetEncoding(28591).GetBytes(plaintext);
+            byte[] plaintextBytes;
+            
+            if(Bex_config.use_utf8_encodings){
+                plaintextBytes = Encoding.UTF8.GetBytes(plaintext);
+            }else{
+                plaintextBytes = Encoding.GetEncoding(28591).GetBytes(plaintext);
+            }
+
             return encrypt_gcm_bytes(plaintextBytes, key);
         }
 

@@ -12,5 +12,6 @@ namespace bex_api_cs
         public const string bex_ident = "...";
         public const string softwaretoken_file = "C:\\token.p12";
         public const string softwaretoken_pass = "...";
+        public const bool use_utf8_encodings = true;
     }
 }
