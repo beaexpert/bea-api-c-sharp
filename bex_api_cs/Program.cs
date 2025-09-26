@@ -2,7 +2,7 @@
  *  beA.expert BEA-API / EXPERIMENTAL
  *  ---------------------------------
  *  Demo script not intented for production
- *  Version 2.0 / 21.08.2024
+ *  Version 2.7 / 26.09.2024
  *  (c) be next GmbH (Licence: GPL-2.0 & BSD-3-Clause)
  *  https://opensource.org/licenses/GPL-2.0
  *  https://opensource.org/licenses/BSD-3-Clause
@@ -21,18 +21,21 @@
  *  - bea_init_message_draft: read the XJustiz and fill the msg_infos
 */
 
+using System.Net;
 using bex_api_cs;
+using Newtonsoft.Json.Serialization;
 
 Console.WriteLine("bex_uri: " + Bex_config.bex_uri);
 Console.WriteLine("bex_ident: " + Bex_config.bex_ident);
 Console.WriteLine("softwaretoken_file: " + Bex_config.softwaretoken_file);
 Console.WriteLine("softwaretoken_pass: " + Bex_config.softwaretoken_pass);
 
-
 // beA login
 Console.WriteLine("beA login:");
-BexSession bexSession = Bex_API.bea_login(Bex_config.softwaretoken_file, Bex_config.softwaretoken_pass);
-//BexSession bexSession = Bex_API.bex_login(Bex_config.softwaretoken_file, Bex_config.softwaretoken_pass);
+//BexSession bexSession = Bex_API.bea_login(Bex_config.softwaretoken_file, Bex_config.softwaretoken_pass);
+BexSession bexSession = Bex_API.bex_login(Bex_config.softwaretoken_file, Bex_config.softwaretoken_pass);
+
+//Environment.Exit(0);
 
 // beA check session
 Console.WriteLine("beA check session:");
