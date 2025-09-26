@@ -2,7 +2,7 @@
  *  beA.expert BEA-API / EXPERIMENTAL
  *  ---------------------------------
  *  Demo script not intented for production
- *  Version 3.1 / 21.08.2024
+ *  Version 2.7 / 26.09.2025
  *  (c) be next GmbH (Licence: GPL-2.0 & BSD-3-Clause)
  *  https://opensource.org/licenses/GPL-2.0
  *  https://opensource.org/licenses/BSD-3-Clause
@@ -66,19 +66,29 @@ namespace bex_api_cs
 
             try
             {
-                client = new RestClient(Bex_config.bex_uri + _func);
-                client.ConfigureWebRequest((r) =>
-                {
-                    r.ServicePoint.Expect100Continue = false;
-                    r.KeepAlive = false;
-                });
 
-                request = new RestRequest(Method.POST);
+                var options = new RestClientOptions(Bex_config.bex_uri + _func)
+                {
+                    ConfigureMessageHandler = handler =>
+                    {
+                        if (handler is HttpClientHandler httpHandler)
+                        {
+                            httpHandler.UseProxy = false; // Equivalent to KeepAlive = false in most cases
+                        }
+                        return handler;
+                    }
+                };
+
+                client = new RestClient(options);
+                
+                ServicePointManager.Expect100Continue = false;
+
+                request = new RestRequest("", Method.Post);
+                request.Method = Method.Post;
                 request.AddHeader("content-type", "application/x-www-form-urlencoded");
                 request.AddHeader("bex-ident", Bex_config.bex_ident);
-                request.AddParameter("j",Convert.ToBase64String(Encoding.UTF8.GetBytes(_req)));
-                IRestResponse response = client.Execute(request);
-
+                request.AddParameter("j", Convert.ToBase64String(Encoding.UTF8.GetBytes(_req)));
+                RestResponse response = client.Execute(request);
 
                 if (response.StatusCode == HttpStatusCode.OK)
                 {
@@ -132,7 +142,8 @@ namespace bex_api_cs
             byte[] p12Data = File.ReadAllBytes(p12Path);
 
             // Load the .p12 data
-            Pkcs12Store pkcs12Store = new Pkcs12Store(new MemoryStream(p12Data), p12Password.ToCharArray());
+            var pkcs12Store = new Pkcs12StoreBuilder().Build();
+            pkcs12Store.Load(new MemoryStream(p12Data), p12Password.ToCharArray());
 
             // Initialize the PEM writer
             using (StreamWriter streamWriter = new StreamWriter(pemOutPath))
@@ -166,7 +177,7 @@ namespace bex_api_cs
         }
 
     
-        public static string SignCmsCommandLineEdition(Dictionary<string, string> p12Struct, string toSignChallenge, string pathToOpenssl = "")
+        public static string SignCmsCommandLineEdition(Dictionary<string, string> p12Struct, byte[] toSignChallenge, string pathToOpenssl = "")
         {
             // Extract p12_struct elements
             string swToken = p12Struct.ContainsKey("sw_token") ? p12Struct["sw_token"] : "";
@@ -192,7 +203,7 @@ namespace bex_api_cs
 
             // Define signature input file
             string challengeTxtFile = Path.Combine(tempDir, "challenge.txt");
-            File.WriteAllText(challengeTxtFile, toSignChallenge);
+            File.WriteAllBytes(challengeTxtFile, toSignChallenge);
 
             // Define signature out file
             string signatureP7mFile = Path.Combine(tempDir, "response.p7m");
@@ -217,6 +228,10 @@ namespace bex_api_cs
                                             .Replace("\r", "")
                                             .Replace("\n", "");
             }
+
+            //Console.WriteLine("tempDir: " + tempDir);
+            //Console.WriteLine("signatureClean: " + signatureClean);
+            //Environment.Exit(0);
 
             // Cleanup temp dir
             Directory.Delete(tempDir, true);
@@ -404,83 +419,17 @@ namespace bex_api_cs
             return sha256_hash_bytes(bytes);
         }
 
-
-        public static BexSession bea_login(string p12_filepath, string p12_pass) 
+        public static bool IsUuid(string value)
         {
-            // load p12 certificate
-            Byte[] rawData = read_file(p12_filepath);
-            X509Certificate2 cert = new X509Certificate2(rawData, p12_pass, X509KeyStorageFlags.Exportable | X509KeyStorageFlags.PersistKeySet);
-
-            // get certificate thumbprint
-            Console.WriteLine("Thumbprint: " + cert.Thumbprint.ToLower());
-            LoginStep1Request req_step1 = new LoginStep1Request();
-            req_step1.thumbprint = cert.Thumbprint.ToLower();
-
-            // create json request
-            string json_step1 = JsonConvert.SerializeObject(req_step1);
-
-            // send request step1
-            string res_step1_str = send_request(json_step1, "bea_login_step1");
-
-            // read response
-            LoginStep1Response res_step1 = JsonConvert.DeserializeObject<LoginStep1Response>(res_step1_str);
-
-
-
-
-            // prepare step2
-            LoginStep2Request req_step2 = new LoginStep2Request();
-
-            // sign challenges
-            req_step2.challengeSigned = X509_sign_string(cert, res_step1.challengeVal);
-            req_step2.validationSigned = X509_sign_string(cert, res_step1.challengeValidation);
-
-            // get public key and convert it to base64
-            string certString = Convert.ToBase64String(cert.RawData);
-            certString = String.Format("-----BEGIN CERTIFICATE-----\r{0}\r\n-----END CERTIFICATE-----", certString);
-            req_step2.userCert = Convert.ToBase64String(Encoding.ASCII.GetBytes(certString));
-
-            // set tokenPAOS
-            req_step2.tokenPAOS = res_step1.tokenPAOS;
-
-            // create json request
-            string json_step2 = JsonConvert.SerializeObject(req_step2);
-
-            // send request step2
-            string res_step2_str = send_request(json_step2, "bea_login_step2");
-
-            // read response
-            LoginStep2Response res_step2 = JsonConvert.DeserializeObject<LoginStep2Response>(res_step2_str);
-
-
-
-            // prepare step3
-            LoginStep3Request req_step3 = new LoginStep3Request();
-            req_step3.validationKey = X509_decrypt_string(cert, res_step2.validationKey);
-            string sessionKey = X509_decrypt_string(cert, res_step2.sessionKey);
-
-            // set tokenValidation
-            req_step3.tokenValidation = res_step2.tokenValidation;
-
-            // create json request
-            string json_step3 = JsonConvert.SerializeObject(req_step3);
-
-            // send request step3
-            string res_step3_str = send_request(json_step3, "bea_login_step3");
-
-            // read response
-            LoginStep3Response res_step3 = JsonConvert.DeserializeObject<LoginStep3Response>(res_step3_str);
-
-
-            // create response session
-            BexSession bexSession = new BexSession();
-            bexSession.safeId = res_step2.safeId;
-            bexSession.sessionKey = sessionKey;
-            bexSession.token = res_step3.token;
-            return bexSession;
+            return (value is string && 
+                    value.Length == 36 && 
+                    value[8] == '-' && 
+                    value[13] == '-' && 
+                    value[18] == '-' && 
+                    value[23] == '-');
         }
 
-        public static BexSession bex_login(string p12_filepath, string p12_pass) 
+        public static BexSession bex_login(string p12_filepath, string p12_pass)
         {
             // load p12 certificate
             Byte[] rawData = read_file(p12_filepath);
@@ -518,12 +467,34 @@ namespace bex_api_cs
             //req_step2.validationSigned = X509_sign_string(cert, res_step1.challengeValidation);
             //req_step2.challengeSigned = SignCmsBouncyCastle(p12Struct, res_step1.challengeVal);
             //req_step2.validationSigned = SignCmsBouncyCastle(p12Struct, res_step1.challengeValidation);
-            req_step2.challengeSigned = SignCmsCommandLineEdition(p12Struct, res_step1.challengeVal);
-            req_step2.validationSigned = SignCmsCommandLineEdition(p12Struct, res_step1.challengeValidation);
-            
+
+            byte[] challengeVal;
+
+            if (IsUuid(res_step1.challengeVal))
+            {
+                challengeVal = Encoding.ASCII.GetBytes(res_step1.challengeVal);
+            }
+            else
+            {
+                challengeVal = Convert.FromBase64String(res_step1.challengeVal);
+            }
+            req_step2.challengeSigned = SignCmsCommandLineEdition(p12Struct, challengeVal);
+
+
+            byte[] challengeValidation;
+
+            if (IsUuid(res_step1.challengeValidation))
+            {
+                challengeValidation = Encoding.ASCII.GetBytes(res_step1.challengeValidation);
+            }
+            else
+            {
+                challengeValidation = Convert.FromBase64String(res_step1.challengeValidation);
+            }
+            req_step2.validationSigned = SignCmsCommandLineEdition(p12Struct, challengeValidation);
+
             Console.WriteLine("req_step2.challengeSigned: " + req_step2.challengeSigned);
             Console.WriteLine("req_step2.validationSigned: " + req_step2.validationSigned);
-            
 
             // get public key and convert it to base64
             string certString = Convert.ToBase64String(cert.RawData);
