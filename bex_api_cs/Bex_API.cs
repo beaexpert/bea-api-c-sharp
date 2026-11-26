@@ -2,7 +2,7 @@
  *  beA.expert BEA-API / EXPERIMENTAL
  *  ---------------------------------
  *  Demo script not intented for production
- *  Version 2.7 / 26.09.2025
+ *  Version 3.0 / 26.11.2026
  *  (c) be next GmbH (Licence: GPL-2.0 & BSD-3-Clause)
  *  https://opensource.org/licenses/GPL-2.0
  *  https://opensource.org/licenses/BSD-3-Clause
@@ -19,6 +19,22 @@
  *  - bea_get_message: decrypt message with CBC
  *  - bea_init_message_draft: read the encryptedObjects and fill the msg_infos.msg_text
  *  - bea_init_message_draft: read the XJustiz and fill the msg_infos
+ *
+ *  2.7: added detection of base64 challenge
+ *  2.8: added bea_get_userjournal
+ *  2.9: added pruefprotokoll (bea_get_message_pruefprotokoll)
+ *  3.0: SHA detection pruefprotokoll (p7s_digest_algorithm, uses BouncyCastle),
+ *       qes_get_sigtoken / qes_sign_file / qes_get_signature,
+ *       openssl cms -sign with -binary,
+ *       added bea_get_accessrights, bea_get_configuration, bea_get_message_confirmations,
+ *       bea_get_messagejournal, bea_get_postboxjournal (already part of the leading Python library),
+ *       bea_get_identitydata: optional safeId,
+ *       bea_get_message: messageId and error are set in the result,
+ *       bea_get_folderstructure: returns the answer of the API (was: an empty object),
+ *       bea_get_folderoverview: an empty folder no longer raises an exception,
+ *       send/save: the encrypted subject is sent in the field "data" (as the Python library does),
+ *       bea_get_addressbook removed: deprecated,
+ *       added bea_get_gericht_codes
 */
 
 using System;
@@ -27,6 +43,7 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using RestSharp;
 using System;
 using System.Net;
@@ -53,6 +70,7 @@ using Org.BouncyCastle.Utilities.Collections;
 using Org.BouncyCastle.X509.Store;
 using System.Diagnostics;
 using Org.BouncyCastle.OpenSsl;
+using Org.BouncyCastle.Asn1;
 
 namespace bex_api_cs
 {
@@ -213,7 +231,7 @@ namespace bex_api_cs
             if (!string.IsNullOrEmpty(pathToOpenssl)) opensslExe = Path.Combine(pathToOpenssl, opensslExe);
 
             // Build the command
-            string cmd = $"{opensslExe} cms -sign -in {challengeTxtFile} -out {signatureP7mFile} -signer {tmpPemFile} -keyopt rsa_padding_mode:pss -keyopt rsa_pss_saltlen:32 -outform pem -md SHA256 -passin pass:{swPin}";
+            string cmd = $"{opensslExe} cms -sign -binary -in {challengeTxtFile} -out {signatureP7mFile} -signer {tmpPemFile} -keyopt rsa_padding_mode:pss -keyopt rsa_pss_saltlen:32 -outform pem -md SHA256 -passin pass:{swPin}";
 
             // Execute the command
             ExecuteCommand(cmd);
@@ -611,7 +629,8 @@ namespace bex_api_cs
             dec_folderOverview.messages = new List<beA_folderoverview_messages_dec>();
 
             // decrypt each item and push it into the decrypted structure
-            foreach (beA_folderoverview_messages message in folderOverview_res.messages)
+            // an empty folder comes without a message list
+            foreach (beA_folderoverview_messages message in folderOverview_res.messages ?? new List<beA_folderoverview_messages>())
             {
                 beA_folderoverview_messages_dec msg_dec = new beA_folderoverview_messages_dec();
                 msg_dec.addressees = message.addressees;
@@ -666,15 +685,16 @@ namespace bex_api_cs
             // send request
             string res_str = send_request(json, "bea_get_folderstructure"); 
             
-            return new GetFolderStructureResponse();
+            return JsonConvert.DeserializeObject<GetFolderStructureResponse>(res_str);
         }
 
 
-        public static GetIdentityDataResponse bea_get_identitydata(BexSession bexSession)
+        public static GetIdentityDataResponse bea_get_identitydata(BexSession bexSession, string safeId = "")
         {
             // create request
             GetIdentityDataRequest req = new GetIdentityDataRequest();
             req.token = bexSession.token;
+            if (!string.IsNullOrEmpty(safeId)) req.safeId = safeId; // optional: identity data of another SAFE-ID
 
             // create json request
             string json = JsonConvert.SerializeObject(req);
@@ -717,20 +737,7 @@ namespace bex_api_cs
             return JsonConvert.DeserializeObject<GetMessageConfigResponse>(res_str);
         }
 
-        public static GetAddressbookResponse bea_get_addressbook(BexSession bexSession)
-        {
-            // create request
-            GetAddressbookRequest req = new GetAddressbookRequest();
-            req.token = bexSession.token;
-
-            // create json request
-            string json = JsonConvert.SerializeObject(req);
-
-            // send request
-            string res_str = send_request(json, "bea_get_addressbook");
-
-            return JsonConvert.DeserializeObject<GetAddressbookResponse>(res_str);
-        }
+        // bea_get_addressbook: removed, deprecated (the API answers "bea_get_addressbook deprecated")
 
 
         public static AddAddressbookEntryResponse bea_add_addressbookentry(BexSession bexSession, string identitySafeId)
@@ -932,6 +939,8 @@ namespace bex_api_cs
             GetMessageResponseDecrypted message_decrypted = new GetMessageResponseDecrypted();
 
             //set elements in decrypted message struct
+            message_decrypted.messageId = message_encrypted.messageId;
+            message_decrypted.error = message_encrypted.error;
             message_decrypted.newEGVPMessage = message_encrypted.newEGVPMessage;
             message_decrypted.osciMessageId = message_encrypted.osciMessageId;
             message_decrypted.osciSubject = message_encrypted.osciSubject;
@@ -960,8 +969,9 @@ namespace bex_api_cs
             // prepare decryption
             if (bexSession.sessionKey == "") { return null; }
             beA_encSubject encSubject = message_encrypted.metaData.subject;
-            List<beA_encrypted_object> encryptedObjects = message_encrypted.encryptedObjects;
-            List<beA_encrypted_attachment> encrypted_attachments = message_encrypted.attachments;
+            // a message without attachments (or an error answer) comes without these lists
+            List<beA_encrypted_object> encryptedObjects = message_encrypted.encryptedObjects ?? new List<beA_encrypted_object>();
+            List<beA_encrypted_attachment> encrypted_attachments = message_encrypted.attachments ?? new List<beA_encrypted_attachment>();
             List<(string, string)> attachment_keys = new List<(string, string)>();
 
 
@@ -1108,7 +1118,7 @@ namespace bex_api_cs
             // add encSubject to send/save message request
             encSubject.iv = Convert.ToBase64String(nonce_subject);
             encSubject.tag = Convert.ToBase64String(tag_subject);
-            encSubject.value = Convert.ToBase64String(ciphertext_subject);
+            encSubject.data = Convert.ToBase64String(ciphertext_subject);
             encSubject.key = new_message.key;
             req.encrypted_data.encSubject = encSubject;
 
@@ -1396,6 +1406,534 @@ namespace bex_api_cs
             string res_str = send_request(json, "bea_search");
 
             return JsonConvert.DeserializeObject<BeaSearchResponse>(res_str);
+        }
+
+
+        /*
+         * since 2.8 / 2.9 / 3.0
+         */
+
+        // keep the token of the last response (the session is continued with it)
+        private static void update_token(BexSession bexSession, string token)
+        {
+            if (!string.IsNullOrEmpty(token)) bexSession.token = token;
+        }
+
+        // responses with untyped parts (JToken): keep date strings as they are (no conversion to DateTime)
+        private static readonly JsonSerializerSettings json_settings = new JsonSerializerSettings
+        {
+            DateParseHandling = DateParseHandling.None
+        };
+
+        public static JObject bea_get_accessrights(BexSession bexSession)
+        {
+            // create request
+            GetAccessRightsRequest req = new GetAccessRightsRequest();
+            req.token = bexSession.token;
+
+            // create json request
+            string json = JsonConvert.SerializeObject(req);
+
+            // send request
+            string res_str = send_request(json, "bea_get_accessrights");
+
+            // the whole response (token, accessRights, ...)
+            return JsonConvert.DeserializeObject<JObject>(res_str, json_settings);
+        }
+
+        public static JObject bea_get_configuration(BexSession bexSession)
+        {
+            // create request
+            GetConfigurationRequest req = new GetConfigurationRequest();
+            req.token = bexSession.token;
+
+            // create json request
+            string json = JsonConvert.SerializeObject(req);
+
+            // send request
+            string res_str = send_request(json, "bea_get_configuration");
+
+            // the whole response (token, ...)
+            return JsonConvert.DeserializeObject<JObject>(res_str, json_settings);
+        }
+
+        // codes of the courts for msg_infos.gericht_code
+        public static GetGerichtCodesResponse bea_get_gericht_codes(BexSession bexSession)
+        {
+            // create request
+            GetGerichtCodesRequest req = new GetGerichtCodesRequest();
+            req.token = bexSession.token;
+
+            // create json request
+            string json = JsonConvert.SerializeObject(req);
+
+            // send request
+            string res_str = send_request(json, "bex_get_gericht_codes");
+
+            return JsonConvert.DeserializeObject<GetGerichtCodesResponse>(res_str, json_settings);
+        }
+
+        public static GetMessageConfirmationsResponse bea_get_message_confirmations(BexSession bexSession, string messageId)
+        {
+            // create request
+            GetMessageConfirmationsRequest req = new GetMessageConfirmationsRequest();
+            req.token = bexSession.token;
+            req.messageId = messageId;
+
+            // create json request
+            string json = JsonConvert.SerializeObject(req);
+
+            // send request
+            string res_str = send_request(json, "bea_get_message_confirmations");
+
+            return JsonConvert.DeserializeObject<GetMessageConfirmationsResponse>(res_str, json_settings);
+        }
+
+        public static GetJournalResponse bea_get_messagejournal(BexSession bexSession, string messageId)
+        {
+            // create request
+            GetMessageJournalRequest req = new GetMessageJournalRequest();
+            req.token = bexSession.token;
+            req.messageId = messageId;
+
+            // create json request
+            string json = JsonConvert.SerializeObject(req);
+
+            // send request
+            string res_str = send_request(json, "bea_get_messagejournal");
+
+            return JsonConvert.DeserializeObject<GetJournalResponse>(res_str, json_settings);
+        }
+
+        public static GetJournalResponse bea_get_postboxjournal(BexSession bexSession, string postboxSafeId)
+        {
+            // create request
+            GetPostboxJournalRequest req = new GetPostboxJournalRequest();
+            req.token = bexSession.token;
+            req.safeId = postboxSafeId;
+
+            // create json request
+            string json = JsonConvert.SerializeObject(req);
+
+            // send request
+            string res_str = send_request(json, "bea_get_postboxjournal");
+
+            return JsonConvert.DeserializeObject<GetJournalResponse>(res_str, json_settings);
+        }
+
+        public static GetJournalResponse bea_get_userjournal(BexSession bexSession, string identitySafeId)
+        {
+            // create request
+            GetUserJournalRequest req = new GetUserJournalRequest();
+            req.token = bexSession.token;
+            req.identitySafeId = identitySafeId;
+
+            // create json request
+            string json = JsonConvert.SerializeObject(req);
+
+            // send request
+            string res_str = send_request(json, "bea_get_userjournal");
+
+            return JsonConvert.DeserializeObject<GetJournalResponse>(res_str, json_settings);
+        }
+
+
+        // digest algorithm OID -> name, the names are the same as in the Python library (hashlib names)
+        private static readonly Dictionary<string, string> digest_names = new Dictionary<string, string>
+        {
+            { "1.2.840.113549.2.2", "md2" },
+            { "1.2.840.113549.2.5", "md5" },
+            { "1.3.14.3.2.26", "sha1" },
+            { "2.16.840.1.101.3.4.2.4", "sha224" },
+            { "2.16.840.1.101.3.4.2.1", "sha256" },
+            { "2.16.840.1.101.3.4.2.2", "sha384" },
+            { "2.16.840.1.101.3.4.2.3", "sha512" },
+            { "2.16.840.1.101.3.4.2.5", "sha512_224" },
+            { "2.16.840.1.101.3.4.2.6", "sha512_256" },
+            { "2.16.840.1.101.3.4.2.7", "sha3_224" },
+            { "2.16.840.1.101.3.4.2.8", "sha3_256" },
+            { "2.16.840.1.101.3.4.2.9", "sha3_384" },
+            { "2.16.840.1.101.3.4.2.10", "sha3_512" },
+            { "2.16.840.1.101.3.4.2.11", "shake128" },
+            { "2.16.840.1.101.3.4.2.12", "shake256" }
+        };
+
+        // name as returned by p7s_digest_algorithm -> BouncyCastle digest name
+        private static readonly Dictionary<string, string> digest_bc_names = new Dictionary<string, string>
+        {
+            { "md5", "MD5" },
+            { "sha1", "SHA-1" },
+            { "sha224", "SHA-224" },
+            { "sha256", "SHA-256" },
+            { "sha384", "SHA-384" },
+            { "sha512", "SHA-512" },
+            { "sha512_224", "SHA-512/224" },
+            { "sha512_256", "SHA-512/256" },
+            { "sha3_224", "SHA3-224" },
+            { "sha3_256", "SHA3-256" },
+            { "sha3_384", "SHA3-384" },
+            { "sha3_512", "SHA3-512" }
+        };
+
+        /*
+         * Return the name ("sha256", "sha384", "sha512", ...) of the digest algorithm used by a
+         * detached CMS / PKCS#7 signature (.p7s), the first signer decides. PEM is accepted as
+         * well as DER. An unknown algorithm is returned as dotted OID.
+         * Throws an ArgumentException if unreadable.
+         */
+        public static string p7s_digest_algorithm(byte[] p7s_bytes)
+        {
+            if (p7s_bytes == null || p7s_bytes.Length == 0)
+            {
+                throw new ArgumentException("empty signature");
+            }
+
+            // accept PEM as well as DER
+            string text = Encoding.Latin1.GetString(p7s_bytes);
+            var pem = System.Text.RegularExpressions.Regex.Match(text, "-----BEGIN [^-]+-----(.*?)-----END [^-]+-----", System.Text.RegularExpressions.RegexOptions.Singleline);
+            if (pem.Success)
+            {
+                string body = System.Text.RegularExpressions.Regex.Replace(pem.Groups[1].Value, "^[A-Za-z0-9-]+:.*$", "", System.Text.RegularExpressions.RegexOptions.Multiline); // PEM headers, if any
+                try
+                {
+                    p7s_bytes = Convert.FromBase64String(System.Text.RegularExpressions.Regex.Replace(body, "\\s+", ""));
+                }
+                catch (FormatException)
+                {
+                    throw new ArgumentException("invalid PEM data");
+                }
+            }
+
+            try
+            {
+                Asn1Sequence content_info = Asn1Sequence.GetInstance(Asn1Object.FromByteArray(p7s_bytes));
+                if (content_info.Count < 2 ||
+                    !(content_info[0].ToAsn1Object() is DerObjectIdentifier content_type) ||
+                    content_type.Id != "1.2.840.113549.1.7.2" ||
+                    !(content_info[1].ToAsn1Object() is Asn1TaggedObject content))
+                {
+                    throw new ArgumentException("not a PKCS#7 SignedData structure");
+                }
+
+                // SignedData: version, digestAlgorithms, encapContentInfo, [0] certificates, [1] crls, signerInfos (last element)
+                Asn1Sequence signed_data = Asn1Sequence.GetInstance(content, true);
+                if (signed_data.Count < 4 || !(signed_data[signed_data.Count - 1].ToAsn1Object() is Asn1Set signer_infos))
+                {
+                    throw new ArgumentException("not a PKCS#7 SignedData structure");
+                }
+
+                if (signer_infos.Count == 0)
+                {
+                    throw new ArgumentException("signature contains no signer");
+                }
+
+                // SignerInfo: version, sid, digestAlgorithm, ... -> first signer decides
+                Asn1Sequence signer = Asn1Sequence.GetInstance(signer_infos[0].ToAsn1Object());
+                if (signer.Count < 3)
+                {
+                    throw new ArgumentException("invalid signer info");
+                }
+
+                Asn1Sequence digest_algorithm = Asn1Sequence.GetInstance(signer[2].ToAsn1Object());
+                string oid = DerObjectIdentifier.GetInstance(digest_algorithm[0].ToAsn1Object()).Id;
+
+                return digest_names.ContainsKey(oid) ? digest_names[oid] : oid;
+            }
+            catch (ArgumentException)
+            {
+                throw;
+            }
+            catch (Exception e)
+            {
+                throw new ArgumentException("not a PKCS#7 structure: " + e.Message);
+            }
+        }
+
+        // hash of the bytes; digest_alg is a name as returned by p7s_digest_algorithm
+        public static byte[] hash_bytes(string digest_alg, byte[] bytes)
+        {
+            if (!digest_bc_names.ContainsKey(digest_alg))
+            {
+                throw new ArgumentException("unsupported hash type " + digest_alg);
+            }
+
+            return DigestUtilities.CalculateDigest(digest_bc_names[digest_alg], bytes);
+        }
+
+        private static bool is_signature_file(string name)
+        {
+            string n = name.ToLowerInvariant();
+            return n.EndsWith(".p7s", StringComparison.Ordinal) || n.EndsWith(".pkcs7", StringComparison.Ordinal);
+        }
+
+        /*
+         * Fetch the "Pruefprotokoll" (PDF) of a message.
+         *
+         * The response contains the token and either the payload (PDF base64 encoded) or an error.
+         * If pdf_output_file_full_path is not "", the PDF is also saved to this file.
+         */
+        public static GetMessagePruefprotokollResponse bea_get_message_pruefprotokoll(BexSession bexSession, string messageId, string pdf_output_file_full_path = "")
+        {
+            GetMessagePruefprotokollResponse result = new GetMessagePruefprotokollResponse();
+            result.token = bexSession.token;
+
+            // first we do a get message, since if the message is not online, no pruefprotokoll can be generated
+            GetMessageResponseDecrypted message = bea_get_message(bexSession, messageId);
+
+            if (message == null)
+            {
+                result.error = "unexpected response from 'bea_get_message' (no session key?)";
+                return result;
+            }
+
+            update_token(bexSession, message.token);
+            result.token = bexSession.token;
+
+            if (!string.IsNullOrEmpty(message.error))
+            {
+                result.error = message.error;
+                return result;
+            }
+
+            List<beA_decrypted_attachment> attachments = message.attachments ?? new List<beA_decrypted_attachment>();
+
+            Dictionary<string, PruefprotokollFile> base_files = new Dictionary<string, PruefprotokollFile>();
+            List<string> base_names = new List<string>(); // keeps the order of the attachments
+            Dictionary<string, PruefprotokollFile> p7s_files = new Dictionary<string, PruefprotokollFile>();
+            Dictionary<string, byte[]> p7s_data = new Dictionary<string, byte[]>(); // parent file name -> raw signature bytes, needed to detect the hash algorithm
+
+            // pass 1: collect the signature files (.p7s), so their algorithm is known before hashing the parent files
+            foreach (beA_decrypted_attachment file in attachments)
+            {
+                if (is_signature_file(file.reference))
+                {
+                    string base_name = file.reference.Substring(0, file.reference.LastIndexOf('.')); // split at the last dot to find the parent file
+                    PruefprotokollFile p7s = new PruefprotokollFile();
+                    p7s.p7s_name = file.reference;
+                    // hash of the signature file itself: always SHA-256
+                    p7s.p7s_sha256 = Convert.ToBase64String(hash_bytes("sha256", file.data));
+                    p7s.p7s_content = Convert.ToBase64String(file.data);
+                    p7s_data[base_name] = file.data;
+                    p7s_files[base_name] = p7s;
+                }
+            }
+
+            // pass 2: hash the normal files with the algorithm of their signature (SHA-256 if there is no signature)
+            foreach (beA_decrypted_attachment file in attachments)
+            {
+                if (is_signature_file(file.reference))
+                {
+                    continue;
+                }
+
+                string digest_alg = "sha256";
+                if (p7s_data.ContainsKey(file.reference))
+                {
+                    try
+                    {
+                        digest_alg = p7s_digest_algorithm(p7s_data[file.reference]);
+                    }
+                    catch (Exception e)
+                    {
+                        result.error = "could not read signature file '" + p7s_files[file.reference].p7s_name + "': " + e.Message;
+                        return result;
+                    }
+                }
+
+                byte[] file_hash;
+                try
+                {
+                    file_hash = hash_bytes(digest_alg, file.data);
+                }
+                catch (Exception e)
+                {
+                    result.error = "unsupported hash algorithm '" + digest_alg + "' in signature of '" + file.reference + "': " + e.Message;
+                    return result;
+                }
+
+                PruefprotokollFile file_info = new PruefprotokollFile();
+                file_info.name = file.reference;
+                // NOTE: the field is still called "sha256" for compatibility reasons, but it does not
+                // always contain a SHA-256 value: it holds the hash in the algorithm used by the
+                // matching .p7s signature (SHA-256, SHA-384, SHA-512, ...), base64 encoded.
+                file_info.sha256 = Convert.ToBase64String(file_hash);
+                file_info.digest_alg = digest_alg;
+
+                if (!base_files.ContainsKey(file.reference)) base_names.Add(file.reference);
+                base_files[file.reference] = file_info;
+            }
+
+            // create request
+            GetMessagePruefprotokollRequest req = new GetMessagePruefprotokollRequest();
+            req.messageId = messageId;
+            req.token = bexSession.token;
+
+            foreach (string name in base_names)
+            {
+                PruefprotokollFile file_info = base_files[name];
+                if (p7s_files.ContainsKey(name))
+                {
+                    file_info.p7s_name = p7s_files[name].p7s_name;
+                    file_info.p7s_sha256 = p7s_files[name].p7s_sha256;
+                    file_info.p7s_content = p7s_files[name].p7s_content;
+                }
+                req.files.Add(file_info);
+            }
+
+            // create json request
+            string json = JsonConvert.SerializeObject(req);
+
+            // then we fetch the "pruefprotokoll"
+            string res_str = send_request(json, "bea_get_message_pruefprotokoll");
+
+            GetMessagePruefprotokollResponse res = null;
+            try
+            {
+                res = JsonConvert.DeserializeObject<GetMessagePruefprotokollResponse>(res_str);
+            }
+            catch (JsonException)
+            {
+                res = null;
+            }
+
+            if (res != null)
+            {
+                update_token(bexSession, res.token);
+                result.token = bexSession.token;
+            }
+
+            if (res != null && !string.IsNullOrEmpty(res.error))
+            {
+                result.error = res.error;
+                return result;
+            }
+
+            if (res == null || string.IsNullOrEmpty(res.token) || string.IsNullOrEmpty(res.payload))
+            {
+                string missing = (res != null && !string.IsNullOrEmpty(res.token)) ? "payload" : "token";
+                result.error = "unexpected response from 'bea_get_message_pruefprotokoll', missing field: '" + missing + "'";
+                return result;
+            }
+
+            if (!string.IsNullOrEmpty(pdf_output_file_full_path))
+            {
+                try
+                {
+                    File.WriteAllBytes(pdf_output_file_full_path, Convert.FromBase64String(res.payload));
+                }
+                catch (Exception e)
+                {
+                    result.error = "could not save pdf to '" + pdf_output_file_full_path + "': " + e.Message;
+                    return result;
+                }
+                Console.WriteLine("pdf saved!");
+            }
+
+            result.payload = res.payload;
+            return result;
+        }
+
+
+        /*
+         * qualified electronic signature (qeS)
+         * ------------------------------------
+         * 1. qes_get_sigtoken  -> sigtoken, devices and certificates of the user
+         * 2. qes_sign_file     -> starts the signature of one or more files (the user confirms on the device)
+         * 3. qes_get_signature -> poll (e.g. every 2 seconds) until the transaction is finished
+         *
+         * Every response contains a new token: these functions store it in the BexSession.
+         */
+
+        // response: token, sigtoken, sigtoken_valid_until, devices, certificates (or: token, error)
+        public static QesGetSigtokenResponse qes_get_sigtoken(BexSession bexSession)
+        {
+            // create request
+            QesGetSigtokenRequest req = new QesGetSigtokenRequest();
+            req.token = bexSession.token;
+
+            // create json request
+            string json = JsonConvert.SerializeObject(req);
+
+            // send request
+            string res_str = send_request(json, "qes_get_sigtoken");
+
+            QesGetSigtokenResponse res = JsonConvert.DeserializeObject<QesGetSigtokenResponse>(res_str, json_settings);
+            if (res != null)
+            {
+                update_token(bexSession, res.token);
+                if (res.devices == null) res.devices = new JArray();
+                if (res.certificates == null) res.certificates = new JArray();
+            }
+
+            return res;
+        }
+
+        // one entry of the files list of qes_sign_file
+        public static QesFile qes_file_entry(string file_name, byte[] raw_data)
+        {
+            QesFile file = new QesFile();
+            file.file_name = file_name;
+            file.file_b64 = Convert.ToBase64String(raw_data);
+            file.file_sha256_hexhash = Convert.ToHexString(sha256_hash_bytes_system(raw_data)).ToLowerInvariant();
+            return file;
+        }
+
+        /*
+         * Initiates a batch signature request.
+         *
+         * files: see qes_file_entry (file_name, file_b64, file_sha256_hexhash)
+         * certificate, device: one entry of the lists returned by qes_get_sigtoken
+         *
+         * response: token, id of the transaction, all other fields in additional_data (or: token, error)
+         */
+        public static QesSignFileResponse qes_sign_file(BexSession bexSession, string sigtoken, List<QesFile> files, JToken certificate, JToken device)
+        {
+            // create request
+            QesSignFileRequest req = new QesSignFileRequest();
+            req.token = bexSession.token;
+            req.sigtoken = sigtoken;
+            req.files = files;
+            req.certificate = certificate;
+            req.device = device;
+
+            // create json request
+            string json = JsonConvert.SerializeObject(req);
+
+            // send request
+            string res_str = send_request(json, "qes_sign_file");
+
+            QesSignFileResponse res = JsonConvert.DeserializeObject<QesSignFileResponse>(res_str, json_settings);
+            if (res != null) update_token(bexSession, res.token);
+
+            return res;
+        }
+
+        /*
+         * Polls the backend for the status of an ongoing signature transaction.
+         *
+         * response: token, state, signatures (empty while the transaction is in progress) (or: token, error)
+         */
+        public static QesGetSignatureResponse qes_get_signature(BexSession bexSession, string id)
+        {
+            // create request
+            QesGetSignatureRequest req = new QesGetSignatureRequest();
+            req.token = bexSession.token;
+            req.id = id;
+
+            // create json request
+            string json = JsonConvert.SerializeObject(req);
+
+            // send request
+            string res_str = send_request(json, "qes_get_signature");
+
+            QesGetSignatureResponse res = JsonConvert.DeserializeObject<QesGetSignatureResponse>(res_str, json_settings);
+            if (res != null)
+            {
+                update_token(bexSession, res.token);
+                if (res.signatures == null) res.signatures = new JArray();
+            }
+
+            return res;
         }
 
 

@@ -26,6 +26,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace bex_api_cs
 {
@@ -233,6 +235,10 @@ namespace bex_api_cs
     public class GetIdentityDataRequest
     {
         public string token = "";
+
+        // optional: only sent if set
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string safeId = null;
     }
 
     public class GetIdentityDataResponse
@@ -311,16 +317,7 @@ namespace bex_api_cs
         public string username = "";
     }
 
-    public class GetAddressbookRequest
-    {
-        public string token = "";
-    }
-
-    public class GetAddressbookResponse
-    {
-        public List<beA_addressbook_addressee> addressbook = new List<beA_addressbook_addressee>();
-        public string token = "";
-    }
+    // GetAddressbookRequest / GetAddressbookResponse: removed with bea_get_addressbook (deprecated)
 
 
     public class AddAddressbookEntryRequest
@@ -549,6 +546,7 @@ namespace bex_api_cs
         public string symEncAlgorithm = "";
         public string version = "";
         public string token = "";
+        public string error = "";
     }
 
 
@@ -563,7 +561,7 @@ namespace bex_api_cs
         public string osciSubject = "";
         public string symEncAlgorithm = "";
         public string version = "";
-        public string token = "";
+        public string token = "";        public string error = "";
     }
 
 
@@ -640,7 +638,7 @@ namespace bex_api_cs
     {
         public string iv = "";
         public string tag = "";
-        public string value = "";
+        public string data = ""; // the encrypted subject; the API reads "data" (as the Python library sends it)
         public string key = "";
     }
 
@@ -807,6 +805,161 @@ namespace bex_api_cs
         public string surname = "";
         public string type = "";
         public string username = "";
+    }
+
+    /*
+     * since 2.8 / 2.9 / 3.0
+     */
+
+    public class GetAccessRightsRequest
+    {
+        public string token = "";
+    }
+
+    public class GetConfigurationRequest
+    {
+        public string token = "";
+    }
+
+    public class GetGerichtCodesRequest
+    {
+        public string token = "";
+    }
+
+    public class GetGerichtCodesResponse
+    {
+        public JToken codes = null;
+        public JToken daten = null; // list of [code, name] pairs
+        public string token = "";
+        public string error = "";
+    }
+
+    public class GetMessageConfirmationsRequest
+    {
+        public string token = "";
+        public string messageId = "";
+    }
+
+    public class GetMessageConfirmationsResponse
+    {
+        public JToken payload = null;
+        public JToken confirmations = null;
+        public string token = "";
+        public string error = "";
+    }
+
+    public class GetMessageJournalRequest
+    {
+        public string token = "";
+        public string messageId = "";
+    }
+
+    public class GetPostboxJournalRequest
+    {
+        public string token = "";
+        public string safeId = "";
+    }
+
+    public class GetUserJournalRequest
+    {
+        public string token = "";
+        public string identitySafeId = "";
+    }
+
+    public class GetJournalResponse
+    {
+        public JToken journals = null;
+        public string token = "";
+        public string error = "";
+    }
+
+    public class PruefprotokollFile
+    {
+        public string name = "";
+
+        // NOTE: the field is still called "sha256" for compatibility reasons, but it does not
+        // always contain a SHA-256 value: it holds the hash in the algorithm used by the
+        // matching .p7s signature (SHA-256, SHA-384, SHA-512, ...), base64 encoded.
+        public string sha256 = "";
+        public string digest_alg = "sha256";
+
+        // only for files with a signature file (.p7s)
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string p7s_name = null;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string p7s_sha256 = null;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string p7s_content = null;
+    }
+
+    public class GetMessagePruefprotokollRequest
+    {
+        public string messageId = "";
+        public List<PruefprotokollFile> files = new List<PruefprotokollFile>();
+        public string token = "";
+    }
+
+    public class GetMessagePruefprotokollResponse
+    {
+        public string payload = ""; // the PDF, base64 encoded
+        public string token = "";
+        public string error = "";
+    }
+
+    public class QesGetSigtokenRequest
+    {
+        public string token = "";
+    }
+
+    public class QesGetSigtokenResponse
+    {
+        public string sigtoken = "";
+        public JToken sigtoken_valid_until = null;
+        public JToken devices = new JArray();
+        public JToken certificates = new JArray();
+        public string token = "";
+        public string error = "";
+    }
+
+    public class QesFile
+    {
+        public string file_name = "";
+        public string file_b64 = "";
+        public string file_sha256_hexhash = "";
+    }
+
+    public class QesSignFileRequest
+    {
+        public string token = "";
+        public string sigtoken = "";
+        public List<QesFile> files = new List<QesFile>();
+        public JToken certificate = null;
+        public JToken device = null;
+    }
+
+    public class QesSignFileResponse
+    {
+        public string id = ""; // id of the transaction, see qes_get_signature
+        public string token = "";
+        public string error = "";
+
+        // all other fields of the response
+        [JsonExtensionData]
+        public IDictionary<string, JToken> additional_data = new Dictionary<string, JToken>();
+    }
+
+    public class QesGetSignatureRequest
+    {
+        public string token = "";
+        public string id = "";
+    }
+
+    public class QesGetSignatureResponse
+    {
+        public string state = "";
+        public JToken signatures = new JArray();
+        public string token = "";
+        public string error = "";
     }
 
 }
